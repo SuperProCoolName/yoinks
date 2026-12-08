@@ -40,6 +40,12 @@ $ yoinks --cookies none                  # download signed out
 $ yoinks --out D:\Video                  # save somewhere else, and remember it
 ```
 
+To save a clip, press `c` in the format picker, enter a range such as
+`1:20:00-1:22:30`, then press Enter and choose a quality. You can also start
+with `yoinks --cut 1:20:00-1:22:30 "URL"`. Times accept seconds, M:SS or
+H:MM:SS. Apply an empty range for the whole video. Clipping uses FFmpeg
+to cut at the requested times. The filename includes both times in seconds.
+
 Some links need you to be logged in: private accounts, stories, anything
 age-gated, and — more and more often — ordinary Instagram posts. So yoinks
 signs in as you by default: it finds an installed browser (Firefox first,
@@ -128,13 +134,12 @@ To try it as a global command without publishing: `npm link`, then run
 
 ## Roadmap
 
-- [ ] `--best` / `--mp3` flags to skip the picker (scriptable mode)
-- [ ] `-o <dir>` to choose the output folder
-- [ ] Playlist / thread-with-multiple-videos support
-- [ ] Clipboard detection: launch bare and auto-suggest the url you copied
-- [x] Self-update for the bundled yt-dlp binary
-- [x] Publish to npm (`npm i -g yoinks` / `npx yoinks`)
-- [ ] `curl yoinks.sh | sh` installer
+1. [x] Save a time range in the current downloader.
+2. [ ] Choose the new app's name and create its own repository and README.
+3. [ ] Build the Windows app in Rust. Port the existing download and clip
+   workflows, and measure startup and download times on the same inputs.
+4. [ ] Check free space on the destination drive in the Rust app, allowing
+   for clips and temporary media files. Package and test the portable build.
 
 ## A note on fair use
 

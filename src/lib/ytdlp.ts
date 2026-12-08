@@ -6,6 +6,7 @@ import path from 'node:path'
 import {Readable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
 import {formatBytes} from './format.js'
+import type {Clip} from './clip.js'
 
 const YOINKS_DIR = path.join(os.homedir(), '.yoinks', 'bin')
 const RELEASE_BASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
@@ -424,10 +425,12 @@ const isHls = (f: RawFormat) => /m3u8/.test(f.protocol ?? '')
 /** LAME at --audio-quality 0 lands around here, whatever the source bitrate is. */
 const MP3_KBPS = 245
 
-export function buildChoices(info: VideoInfo, opts: {ffmpeg?: boolean} = {}): DownloadChoice[] {
+export function buildChoices(info: VideoInfo, opts: {ffmpeg?: boolean; clip?: Clip} = {}): DownloadChoice[] {
   const formats = info.formats ?? []
   const duration = info.duration
   const choices: DownloadChoice[] = []
+  // Cutting re-encodes the video; full-file byte counts do not describe the clip.
+  const displaySize = opts.clip ? () => '' : sizeLabel
   // without ffmpeg nothing can be merged or re-encoded, so only formats that
   // arrive as one finished file are worth offering
   const canMerge = opts.ffmpeg !== false
@@ -464,7 +467,7 @@ export function buildChoices(info: VideoInfo, opts: {ffmpeg?: boolean} = {}): Do
     choices.push({
       kind: 'video',
       // merging always lands in mp4; without it the container is whatever came
-      label: `${height}p · ${canMerge ? 'mp4' : best.ext ?? 'mp4'}${!muxed && someHaveSound ? ' · muted' : ''}${sizeLabel(size)}`,
+      label: `${height}p · ${canMerge ? 'mp4' : best.ext ?? 'mp4'}${!muxed && someHaveSound ? ' · muted' : ''}${displaySize(size)}`,
       args: canMerge
         ? [
             '-f',
@@ -483,7 +486,7 @@ export function buildChoices(info: VideoInfo, opts: {ffmpeg?: boolean} = {}): Do
     const size = only ? sizeOf(only, duration) : undefined
     choices.push({
       kind: 'video',
-      label: `best available · ${canMerge ? 'mp4' : only?.ext ?? 'mp4'}${sizeLabel(size)}`,
+      label: `best available · ${canMerge ? 'mp4' : only?.ext ?? 'mp4'}${displaySize(size)}`,
       args: canMerge ? ['-f', 'bv*+ba/b', '--merge-output-format', 'mp4'] : ['-f', 'b'],
     })
   }
@@ -494,7 +497,7 @@ export function buildChoices(info: VideoInfo, opts: {ffmpeg?: boolean} = {}): Do
     const mp3Size: Size | undefined = duration ? {bytes: (MP3_KBPS * 1000 * duration) / 8, exact: false} : undefined
     choices.push({
       kind: 'audio',
-      label: `audio only · mp3${sizeLabel(mp3Size)}`,
+      label: `audio only · mp3${displaySize(mp3Size)}`,
       args: [
         '-f',
         `${bestAudio ? `${bestAudio.format_id}/` : ''}ba/b`,
@@ -627,6 +630,7 @@ export function download(
     infoJsonPath?: string
     cookiesFrom?: string
     choice: DownloadChoice
+    clip?: Clip
     outDir: string
   },
   handlers: DownloadHandlers,
@@ -635,6 +639,7 @@ export function download(
   const args = [
     ...(opts.infoJsonPath ? ['--load-info-json', opts.infoJsonPath] : [opts.url]),
     ...opts.choice.args,
+    ...(opts.clip ? ['--download-sections', `*${opts.clip.start}-${opts.clip.end}`, '--force-keyframes-at-cuts'] : []),
     ...cookieArgs(opts.cookiesFrom),
     '--concurrent-fragments',
     CONCURRENT_FRAGMENTS,
@@ -651,7 +656,9 @@ export function download(
     `after_move:${PATH_PREFIX}%(filepath)s`,
     '--no-simulate',
     '-o',
-    path.join(opts.outDir, '%(title).60s.%(ext)s'),
+    path.join(opts.outDir, opts.clip
+      ? `%(title).60s [%(id).40s] [${opts.clip.start}s-${opts.clip.end}s] [%(format_id).40s-${opts.choice.kind}].%(ext)s`
+      : '%(title).60s.%(ext)s'),
   ]
   if (opts.ffmpegLocation) args.push('--ffmpeg-location', opts.ffmpegLocation)
 

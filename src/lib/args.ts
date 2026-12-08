@@ -1,11 +1,13 @@
 import {isThemeMode, type ThemeMode} from '../theme.js'
 import {COOKIE_BROWSERS, isCookieBrowser, type CookieBrowser} from './config.js'
+import {parseClip, type Clip} from './clip.js'
 
 export type CliArgs = {
   help: boolean
   version: boolean
   update: boolean
   initialUrl?: string
+  clip?: Clip
   themeMode?: ThemeMode
   /**
    * A browser name pins it, 'none' stays signed out, 'auto' goes back to
@@ -39,6 +41,10 @@ export function parseArgs(args: string[]): CliArgs {
       result.version = true
     } else if (arg === '--update') {
       result.update = true
+    } else if (arg === '--cut' || arg.startsWith('--cut=')) {
+      const clip = parseClip((arg === '--cut' ? args[++index] : arg.slice(6)) ?? '')
+      if (typeof clip === 'string') return {...result, error: clip}
+      result.clip = clip
     } else if (arg === '--cookies') {
       const value = args[++index]
       if (!value) return {...result, error: `--cookies needs a browser: ${COOKIE_VALUES}`}

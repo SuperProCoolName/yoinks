@@ -10,6 +10,7 @@ import {ProgressBar} from './components/progress-bar.js'
 import {Shortcuts} from './components/shortcuts.js'
 import {TextInput} from './components/text-input.js'
 import {clickTargetAt, findFrameRow, frameRowSpan, type ClickTarget} from './lib/click-map.js'
+import {clipLabel, clipProblem, parseClip, type Clip} from './lib/clip.js'
 import {formatBytes, formatDuration, formatEta, formatSpeed, shortenPath, truncate, wrapText} from './lib/format.js'
 import {addToHistory, loadHistory} from './lib/history.js'
 import {cookiesForUrl, installedCookieBrowsers, nextCookieMode, resolveCookies, type CookieMode} from './lib/browsers.js'
@@ -122,6 +123,7 @@ type Phase =
   | {name: 'input'; warning?: string}
   | {name: 'probing'; status: string}
   | {name: 'picking'}
+  | {name: 'clipping'; warning?: string}
   | {
       name: 'downloading'
       choice: DownloadChoice
@@ -152,6 +154,11 @@ const HINTS: Record<Phase['name'], Array<[string, string]>> = {
     ['esc', 'back'],
     ['^c', 'quit'],
   ],
+  clipping: [
+    ['↵', 'apply'],
+    ['esc', 'back'],
+    ['^c', 'quit'],
+  ],
   downloading: [
     ['esc', 'cancel'],
     ['^c', 'quit'],
@@ -168,6 +175,7 @@ const HINTS: Record<Phase['name'], Array<[string, string]>> = {
 
 type AppProps = {
   initialUrl?: string
+  initialClip?: Clip
   clipboardUrl?: string
   initialThemeMode?: ThemeMode
   /** The remembered cookie setting: a browser, 'off', or undefined for auto. */
@@ -194,6 +202,7 @@ export function App({initialThemeMode = 'auto', ...props}: AppProps) {
 
 function AppContent({
   initialUrl,
+  initialClip,
   clipboardUrl,
   initialCookieMode,
   outDir,
@@ -202,6 +211,7 @@ function AppContent({
   cycleTheme,
 }: {
   initialUrl?: string
+  initialClip?: Clip
   clipboardUrl?: string
   initialCookieMode?: CookieMode
   outDir: string
@@ -217,12 +227,14 @@ function AppContent({
   const [history, setHistory] = useState(loadHistory)
   const [platform, setPlatform] = useState<Platform>()
   const [info, setInfo] = useState<VideoInfo>()
-  const [choices, setChoices] = useState<DownloadChoice[]>([])
+  const [clip, setClip] = useState(initialClip)
+  const [clipInput, setClipInput] = useState('')
   const ytdlpRef = useRef('')
   // looked up once per session, before the format list is built: what ffmpeg
   // can't do has to be known while there is still a choice to make
   const ffmpegRef = useRef<FfmpegStatus | undefined>(undefined)
   const [ffmpegMissing, setFfmpegMissing] = useState(false)
+  const choices = React.useMemo(() => info ? buildChoices(info, {ffmpeg: !ffmpegMissing, clip}) : [], [info, ffmpegMissing, clip])
   // the cookie setting, switchable on screen with ^g and remembered like --cookies
   const [cookieMode, setCookieMode] = useState(initialCookieMode)
   const [initialCookies] = useState(() => resolveCookies(initialCookieMode))
@@ -319,17 +331,27 @@ function AppContent({
       if (controller.signal.aborted) return
       infoJsonRef.current = infoJsonPath
       setInfo(videoInfo)
-      setChoices(buildChoices(videoInfo, {ffmpeg: ffmpeg.available}))
       highlightRef.current = 0
-      setPhase({name: 'picking'})
+      if (clip && !ffmpeg.available) throw new Error(`Clipping requires FFmpeg. ${FFMPEG_HINT}`)
+      const problem = clip && clipProblem(clip, videoInfo.duration)
+      if (problem && clip) {
+        setClipInput(clipLabel(clip))
+        setPhase({name: 'clipping', warning: problem})
+      } else {
+        setPhase({name: 'picking'})
+      }
     } catch (error) {
       if (controller.signal.aborted) return
       failWith(error)
     }
-  }, [])
+  }, [clip, failWith])
 
+  const initialProbeStarted = useRef(false)
   useEffect(() => {
-    if (initialUrl) void startProbe(initialUrl)
+    if (initialUrl && !initialProbeStarted.current) {
+      initialProbeStarted.current = true
+      void startProbe(initialUrl)
+    }
   }, [initialUrl, startProbe])
 
   const [revealFailed, setRevealFailed] = useState(false)
@@ -343,7 +365,8 @@ function AppContent({
     setUrlInput('')
     setPlatform(undefined)
     setInfo(undefined)
-    setChoices([])
+    setClip(undefined)
+    setClipInput('')
     setRevealFailed(false)
     setPhase({name: 'input'})
   }, [])
@@ -353,6 +376,23 @@ function AppContent({
     resetToInput()
     setUrlInput(url) // keep the link around so a cancel isn't destructive
   }, [resetToInput, url])
+
+  const editClip = () => {
+    setClipInput(clip ? clipLabel(clip) : '')
+    setPhase({name: 'clipping'})
+  }
+  const backToChoices = () => {
+    highlightRef.current = 0
+    setPhase({name: 'picking'})
+  }
+  const applyClip = (value: string) => {
+    const parsed = value.trim() ? parseClip(value) : undefined
+    if (typeof parsed === 'string') return setPhase({name: 'clipping', warning: parsed})
+    const warning = parsed && clipProblem(parsed, info?.duration)
+    if (warning) return setPhase({name: 'clipping', warning})
+    setClip(parsed)
+    backToChoices()
+  }
 
   useInput(
     (input, key) => {
@@ -366,6 +406,8 @@ function AppContent({
       }
       // single-key shortcuts answer on any keyboard layout: щ is o, с is c
       const typed = key.ctrl || key.meta ? '' : latinKey(input)
+      if (typed === 'c' && phase.name === 'picking' && !ffmpegMissing) editClip()
+      if (key.escape && phase.name === 'clipping') backToChoices()
       if (typed === 'o' && phase.name === 'done') {
         openFolder(phase.filepath)
         return
@@ -395,6 +437,12 @@ function AppContent({
   const clipboardAccepted = Boolean(clipboardUrl) && urlInput === clipboardUrl
 
   const handlePick = (item: {value: number}) => {
+    const warning = clip && clipProblem(clip, info?.duration)
+    if (warning && clip) {
+      setClipInput(clipLabel(clip))
+      setPhase({name: 'clipping', warning})
+      return
+    }
     const choice = choices[item.value]
     const controller = new AbortController()
     abortRef.current = controller
@@ -412,6 +460,7 @@ function AppContent({
           ffmpegLocation: ffmpegRef.current?.location,
           url,
           choice,
+          clip,
           cookiesFrom: usedCookiesRef.current,
           outDir,
         }
@@ -438,6 +487,7 @@ function AppContent({
   }
 
   let hints: Array<[string, string]> = [...HINTS[phase.name], ['^t', `theme:${theme.mode}`]]
+  if (phase.name === 'picking' && !ffmpegMissing) hints.splice(2, 0, ['c', clip ? 'edit clip' : 'clip'])
   if (phase.name === 'input') {
     // auto names the browser it settled on, so nobody wonders whose session it is
     const cookies = cookieMode === 'off' ? 'off' : cookieMode ?? (activeCookies ? `auto (${activeCookies})` : 'auto')
@@ -454,6 +504,8 @@ function AppContent({
     if (key === '^c') return () => exit()
     if (key === '^t') return cycleTheme
     if (key === '^g') return switchCookies
+    if (key === 'c' && phase.name === 'picking') return editClip
+    if (key === 'esc' && phase.name === 'clipping') return backToChoices
     if (key === 'c' && phase.name === 'error' && phase.signInWith) {
       const browser = phase.signInWith
       return () => void startProbe(url, browser)
@@ -461,6 +513,7 @@ function AppContent({
     if (key === 'o' && phase.name === 'done') return () => openFolder(phase.filepath)
     if (key === 'esc') return phase.name === 'probing' || phase.name === 'downloading' ? cancelRun : resetToInput
     if (key === '↵') {
+      if (phase.name === 'clipping') return () => applyClip(clipInput)
       if (phase.name === 'input') return () => handleUrlSubmit(urlInput)
       if (phase.name === 'picking') return () => handlePick({value: highlightRef.current})
       if (phase.name === 'error' || phase.name === 'done') return resetToInput
@@ -544,6 +597,16 @@ function AppContent({
         </Box>
       )}
 
+      {phase.name === 'clipping' && (
+        <Box flexDirection="column" alignItems="center">
+          <FramedInput title="Clip start-end" width={boxWidth}>
+            <TextInput value={clipInput} onChange={setClipInput} onSubmit={applyClip}
+              placeholder="1:20:00-1:22:30" width={boxWidth - 6} />
+          </FramedInput>
+          <Text color={theme.gray}>{phase.warning ?? 'Leave empty to download the whole video.'}</Text>
+        </Box>
+      )}
+
       {phase.name === 'picking' && platform && (
         <Box width={contentWidth}>
           <Box flexDirection="column" flexGrow={1} flexBasis={0} paddingTop={1} paddingRight={3}>
@@ -560,6 +623,7 @@ function AppContent({
               {info?.duration ? ` · ${formatDuration(info.duration)}` : ''}
               {info?.uploader ? ` · ${info.uploader}` : ''}
             </Text>
+            {clip && <Text color={theme.primary}>Clip {clipLabel(clip)} · {formatDuration(clip.end - clip.start)}</Text>}
           </Box>
           <Panel title="Download" width={38}>
             <ChoiceList
@@ -576,6 +640,7 @@ function AppContent({
           <Text color={theme.gray} dimColor={theme.dimSecondary}>
             {info?.title ? `${truncate(info.title, 42)} · ` : ''}
             {phase.choice.label}
+            {clip && ` · ${clipLabel(clip)}`}
           </Text>
           <Gap />
           {/* every branch is exactly three rows — bar, gap, meta — so the layout never jumps */}
@@ -616,7 +681,7 @@ function AppContent({
                   <Spinner type="dots" />
                 </Text>
                 <Text color={theme.gray} dimColor={theme.dimSecondary}>
-                  {phase.refreshing ? ' link expired — grabbing a fresh one…' : ' starting download…'}
+                  {phase.refreshing ? ' link expired — grabbing a fresh one…' : clip ? ' saving clip…' : ' starting download…'}
                 </Text>
               </Text>
             </>

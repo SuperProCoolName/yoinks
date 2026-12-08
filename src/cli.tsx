@@ -26,6 +26,8 @@ const HELP = `
     $ yoinks                 (prompts for a url)
 
   Options
+    --cut <start-end>    save a clip, e.g. --cut 1:20:00-1:22:30.
+                         Press c in the format picker to set or edit it
     --cookies <browser>  sign in using that browser's cookies (firefox,
                          chrome, brave, edge, safari, …). By default yoinks
                          picks an installed browser itself — never for
@@ -156,6 +158,7 @@ let outcome: Outcome = {}
 const {waitUntilExit} = render(
   <App
     initialUrl={initialUrl}
+    initialClip={args.clip}
     clipboardUrl={clipboardUrl}
     initialThemeMode={initialThemeMode}
     initialCookieMode={config.cookiesFrom}
