@@ -1,5 +1,8 @@
 # yoinks
 
+Use [plunk](https://github.com/SuperProCoolName/plunk), it's the same but faster and more convenient
+___
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
   <img src="assets/logo-light.svg" alt="yoinks" width="288">
